@@ -542,47 +542,47 @@ impl GraftApp {
     }
 
     fn render_welcome(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Patch Ready to Apply");
+        ui.heading(&self.title);
+        ui.add_space(12.0);
+
+        let description = self.patch_info.description.as_deref().unwrap_or("Select the folder to patch.");
+        ui.label(description);
+
+        ui.add_space(20.0);
+
+        let select_button = egui::Button::new(egui::RichText::new("Select Folder...").size(18.0))
+            .min_size(egui::vec2(ui.available_width(), 40.0));
+        if ui.add(select_button).clicked() {
+            self.select_folder();
+        }
+
         ui.add_space(16.0);
 
-        ui.group(|ui| {
+        egui::CollapsingHeader::new("Details").show(ui, |ui| {
             ui.label(format!("Graft version: {}", env!("CARGO_PKG_VERSION")));
             ui.label(format!("Patch version: {}", self.patch_info.version));
-            ui.label(format!("Total operations: {}", self.patch_info.entry_count));
+            ui.label(format!(
+                "{} patches | {} additions | {} deletions",
+                self.patch_info.patches, self.patch_info.additions, self.patch_info.deletions
+            ));
+
             ui.add_space(8.0);
+            ui.label("Or enter path manually:");
             ui.horizontal(|ui| {
-                ui.label(format!("{} patches", self.patch_info.patches));
-                ui.separator();
-                ui.label(format!("{} additions", self.patch_info.additions));
-                ui.separator();
-                ui.label(format!("{} deletions", self.patch_info.deletions));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.path_input)
+                        .hint_text("/path/to/folder")
+                        .desired_width(250.0),
+                );
+                let path = PathBuf::from(&self.path_input);
+                let valid = !self.path_input.is_empty() && path.is_absolute();
+                if ui
+                    .add_enabled(valid, egui::Button::new("Use Path"))
+                    .clicked()
+                {
+                    self.start_validation(path);
+                }
             });
-        });
-
-        ui.add_space(24.0);
-
-        ui.horizontal(|ui| {
-            if ui.button("Select Folder...").clicked() {
-                self.select_folder();
-            }
-        });
-
-        ui.add_space(8.0);
-        ui.label("Or enter path manually:");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.path_input)
-                    .hint_text("/path/to/folder")
-                    .desired_width(250.0),
-            );
-            let path = PathBuf::from(&self.path_input);
-            let valid = !self.path_input.is_empty() && path.is_absolute();
-            if ui
-                .add_enabled(valid, egui::Button::new("Use Path"))
-                .clicked()
-            {
-                self.start_validation(path);
-            }
         });
 
         if matches!(self.mode, Mode::Demo) {

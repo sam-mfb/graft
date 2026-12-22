@@ -39,6 +39,10 @@ pub struct Manifest {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// A sentence or two shown on the patcher's welcome screen, such as what the patch does
+    /// and which folder to select.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// If true, allows patching restricted paths (system dirs, executables).
     /// Default is false for security.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -52,6 +56,7 @@ impl Manifest {
             version,
             name,
             title,
+            description: None,
             allow_restricted: false,
             entries: Vec::new(),
         }
@@ -82,6 +87,7 @@ pub struct PatchInfo {
     pub version: u32,
     pub name: String,
     pub title: Option<String>,
+    pub description: Option<String>,
     pub entry_count: usize,
     pub patches: usize,
     pub additions: usize,
@@ -104,6 +110,7 @@ impl PatchInfo {
             version: manifest.version,
             name: manifest.name.clone(),
             title: manifest.title.clone(),
+            description: manifest.description.clone(),
             entry_count: manifest.entries.len(),
             patches,
             additions,
@@ -117,6 +124,7 @@ impl PatchInfo {
             version: 1,
             name: "DemoPatcher".to_string(),
             title: Some("Graft Patcher (Demo)".to_string()),
+            description: Some("Updates the demo game. Select the folder you installed it in.".to_string()),
             entry_count: 42,
             patches: 35,
             additions: 5,
@@ -136,6 +144,7 @@ mod tests {
             version: 1,
             name: "TestPatcher".to_string(),
             title: Some("Test Patcher".to_string()),
+            description: Some("Patches the test game.".to_string()),
             allow_restricted: false,
             entries: vec![
                 ManifestEntry::Patch {
@@ -210,6 +219,7 @@ mod tests {
             version: 1,
             name: "TestPatcher".to_string(),
             title: None,
+            description: None,
             allow_restricted: false,
             entries: vec![ManifestEntry::Add {
                 file: "test.bin".to_string(),
