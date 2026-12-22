@@ -1142,12 +1142,17 @@ mod tests {
 
 /// Run the GUI application
 pub fn run(patch_data: Option<&[u8]>) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([400.0, 380.0])
-            .with_min_inner_size([350.0, 340.0]),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([400.0, 380.0])
+        .with_min_inner_size([350.0, 340.0]);
+    // Show the patch's icon in the title bar and taskbar, instead of egui's default.
+    let icon = patch_data
+        .and_then(PatchValidator::read_icon)
+        .and_then(|png| eframe::icon_data::from_png_bytes(&png).ok());
+    if let Some(icon) = icon {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
 
     let app: GraftApp = if let Some(data) = patch_data {
         match GraftApp::new(data.to_vec()) {
