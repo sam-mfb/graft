@@ -5,6 +5,7 @@ use crate::patch::backup::rollback;
 use crate::patch::verify::verify_entry;
 use crate::patch::{PatchError, Progress, ProgressAction, DIFFS_DIR, DIFF_EXTENSION, FILES_DIR};
 use crate::utils::diff::apply_diff;
+use crate::utils::file_ops::copy_creating_parents;
 use crate::utils::manifest::ManifestEntry;
 
 /// Apply a single manifest entry to the target directory.
@@ -71,7 +72,7 @@ pub fn apply_entry(
                 });
             }
 
-            fs::copy(&source_path, &target_path).map_err(|e| PatchError::ApplyFailed {
+            copy_creating_parents(&source_path, &target_path).map_err(|e| PatchError::ApplyFailed {
                 file: file.clone(),
                 reason: format!("failed to copy new file: {}", e),
             })?;

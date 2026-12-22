@@ -3,6 +3,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use walkdir::WalkDir;
+
 use crate::utils::hash::hash_bytes;
 
 /// Represents a detected difference between two directories.
@@ -38,19 +40,22 @@ impl FileChange {
     }
 }
 
-/// List all file names (not paths) in a directory.
-/// Only returns regular files, not subdirectories.
+/// List all regular files in a directory and its subdirectories, as paths
+/// relative to the directory. The paths use `/` as separator on every
+/// platform, so that a manifest made on one platform works on the others.
 pub fn list_files(dir: &Path) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
 
-    for entry in fs::read_dir(dir)? {
+    for entry in WalkDir::new(dir).min_depth(1) {
         let entry = entry?;
-        let file_type = entry.file_type()?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
 
-        if file_type.is_file() {
-            if let Some(name) = entry.file_name().to_str() {
-                files.push(name.to_string());
-            }
+        let relative = entry.path().strip_prefix(dir).expect("walkdir only yields paths below its root");
+        let parts: Option<Vec<&str>> = relative.components().map(|part| part.as_os_str().to_str()).collect();
+        if let Some(parts) = parts {
+            files.push(parts.join("/"));
         }
     }
 
@@ -150,6 +155,20 @@ mod tests {
         let files = list_files(dir.path()).unwrap();
 
         assert_eq!(files, vec!["alpha.bin", "middle.bin", "zebra.bin"]);
+    }
+
+    #[test]
+    fn list_files_includes_files_in_subdirectories() {
+        let dir = tempdir().unwrap();
+
+        fs::create_dir_all(dir.path().join("sub").join("deeper")).unwrap();
+        File::create(dir.path().join("top.bin")).unwrap();
+        File::create(dir.path().join("sub").join("middle.bin")).unwrap();
+        File::create(dir.path().join("sub").join("deeper").join("bottom.bin")).unwrap();
+
+        let files = list_files(dir.path()).unwrap();
+
+        assert_eq!(files, vec!["sub/deeper/bottom.bin", "sub/middle.bin", "top.bin"]);
     }
 
     #[test]
