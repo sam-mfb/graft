@@ -19,6 +19,28 @@ fn format_action(action: ProgressAction) -> &'static str {
     }
 }
 
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{} bytes", bytes);
+    }
+    let mut size = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{:.1} {}", size, UNITS[unit])
+}
+
+fn phase_step(phase: Phase) -> usize {
+    match phase {
+        Phase::Validating => 1,
+        Phase::BackingUp => 2,
+        Phase::Applying => 3,
+    }
+}
+
 /// Application state machine states
 #[derive(Debug, Clone)]
 pub enum AppState {
@@ -39,6 +61,8 @@ pub enum AppState {
         current_phase: Option<Phase>,
         completed_phases: usize,
         phase_total: usize,
+        /// What happens right now, such as "Patching data/big.bin (1.2 GB)"
+        current_operation: Option<String>,
         log: Vec<String>,
     },
     /// Patch applied successfully
@@ -214,6 +238,7 @@ impl GraftApp {
                     current_phase: Some(Phase::Applying),
                     completed_phases: 0,
                     phase_total: self.patch_info.entry_count,
+                    current_operation: None,
                     log: vec!["[Demo] Starting patch application...".to_string()],
                 };
                 return;
@@ -234,6 +259,7 @@ impl GraftApp {
             current_phase: None,
             completed_phases: 0,
             phase_total: total,
+            current_operation: None,
             log: Vec::new(),
         };
 
@@ -281,6 +307,7 @@ impl GraftApp {
                         completed_phases,
                         progress,
                         phase_total,
+                        current_operation,
                         ..
                     } = &mut self.state
                     {
@@ -289,6 +316,7 @@ impl GraftApp {
                             *completed_phases += 1;
                         }
                         *current_phase = Some(phase);
+                        *current_operation = None;
                         log.push(format!("[{}]", phase));
                         // Update progress: each phase is 1/3 of total
                         *progress = *completed_phases as f32 / 3.0;
@@ -301,19 +329,26 @@ impl GraftApp {
                     index,
                     total,
                     action,
+                    bytes_before,
+                    file_bytes,
+                    total_bytes,
                 } => {
                     if let AppState::Applying {
                         log,
                         progress,
                         completed_phases,
                         phase_total,
+                        current_operation,
                         ..
                     } = &mut self.state
                     {
                         log.push(format!("  [{}/{}] {}: {}", index + 1, total, format_action(action), file));
                         *phase_total = total;
-                        // Progress: completed phases + current phase progress
-                        let phase_progress = (index + 1) as f32 / total.max(1) as f32;
+                        *current_operation =
+                            Some(format!("{} {} ({})", format_action(action), file, format_size(file_bytes)));
+                        // Progress: completed phases + the share of the current
+                        // phase's bytes that is done before this file starts
+                        let phase_progress = bytes_before as f32 / total_bytes.max(1) as f32;
                         *progress = (*completed_phases as f32 + phase_progress) / 3.0;
                     }
                 }
@@ -593,16 +628,24 @@ impl GraftApp {
         log: Vec<String>,
         progress: f32,
         current_phase: Option<Phase>,
+        current_operation: Option<String>,
     ) {
         ui.heading("Applying Patch...");
         ui.add_space(16.0);
 
-        ui.add(egui::ProgressBar::new(progress).show_percentage());
-        ui.add_space(8.0);
-
         if let Some(phase) = current_phase {
-            ui.label(format!("Phase: {}", phase));
+            ui.label(format!("Step {} of 3: {}", phase_step(phase), phase));
         }
+        ui.add_space(4.0);
+
+        // The spinner keeps moving while a large file holds the bar still
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(current_operation.as_deref().unwrap_or("Starting..."));
+        });
+        ui.add_space(4.0);
+
+        ui.add(egui::ProgressBar::new(progress).show_percentage());
 
         ui.add_space(8.0);
         Self::render_log(ui, &log);
@@ -645,6 +688,7 @@ impl GraftApp {
                                 current_phase: *current_phase,
                                 completed_phases: new_completed,
                                 phase_total: *phase_total,
+                                current_operation: Some(format!("Patching file_{}.bin", new_completed)),
                                 log: new_log,
                             };
                         }
@@ -1056,8 +1100,9 @@ impl eframe::App for GraftApp {
                     log,
                     progress,
                     current_phase,
+                    current_operation,
                     ..
-                } => self.render_applying(ui, log, progress, current_phase),
+                } => self.render_applying(ui, log, progress, current_phase, current_operation),
                 AppState::Success {
                     path,
                     files_patched,
@@ -1080,6 +1125,18 @@ impl eframe::App for GraftApp {
                 } => self.render_error(ctx, ui, message, details, show_details, log),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_size_uses_the_largest_fitting_unit() {
+        assert_eq!(format_size(500), "500 bytes");
+        assert_eq!(format_size(2048), "2.0 KB");
+        assert_eq!(format_size(1_278_324_088), "1.2 GB");
     }
 }
 
