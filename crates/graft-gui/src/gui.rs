@@ -19,6 +19,28 @@ fn format_action(action: ProgressAction) -> &'static str {
     }
 }
 
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{} bytes", bytes);
+    }
+    let mut size = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{:.1} {}", size, UNITS[unit])
+}
+
+fn phase_step(phase: Phase) -> usize {
+    match phase {
+        Phase::Validating => 1,
+        Phase::BackingUp => 2,
+        Phase::Applying => 3,
+    }
+}
+
 /// Application state machine states
 #[derive(Debug, Clone)]
 pub enum AppState {
@@ -39,6 +61,8 @@ pub enum AppState {
         current_phase: Option<Phase>,
         completed_phases: usize,
         phase_total: usize,
+        /// What happens right now, such as "Patching data/big.bin (1.2 GB)"
+        current_operation: Option<String>,
         log: Vec<String>,
     },
     /// Patch applied successfully
@@ -214,6 +238,7 @@ impl GraftApp {
                     current_phase: Some(Phase::Applying),
                     completed_phases: 0,
                     phase_total: self.patch_info.entry_count,
+                    current_operation: None,
                     log: vec!["[Demo] Starting patch application...".to_string()],
                 };
                 return;
@@ -234,6 +259,7 @@ impl GraftApp {
             current_phase: None,
             completed_phases: 0,
             phase_total: total,
+            current_operation: None,
             log: Vec::new(),
         };
 
@@ -281,6 +307,7 @@ impl GraftApp {
                         completed_phases,
                         progress,
                         phase_total,
+                        current_operation,
                         ..
                     } = &mut self.state
                     {
@@ -289,6 +316,7 @@ impl GraftApp {
                             *completed_phases += 1;
                         }
                         *current_phase = Some(phase);
+                        *current_operation = None;
                         log.push(format!("[{}]", phase));
                         // Update progress: each phase is 1/3 of total
                         *progress = *completed_phases as f32 / 3.0;
@@ -301,19 +329,26 @@ impl GraftApp {
                     index,
                     total,
                     action,
+                    bytes_before,
+                    file_bytes,
+                    total_bytes,
                 } => {
                     if let AppState::Applying {
                         log,
                         progress,
                         completed_phases,
                         phase_total,
+                        current_operation,
                         ..
                     } = &mut self.state
                     {
                         log.push(format!("  [{}/{}] {}: {}", index + 1, total, format_action(action), file));
                         *phase_total = total;
-                        // Progress: completed phases + current phase progress
-                        let phase_progress = (index + 1) as f32 / total.max(1) as f32;
+                        *current_operation =
+                            Some(format!("{} {} ({})", format_action(action), file, format_size(file_bytes)));
+                        // Progress: completed phases + the share of the current
+                        // phase's bytes that is done before this file starts
+                        let phase_progress = bytes_before as f32 / total_bytes.max(1) as f32;
                         *progress = (*completed_phases as f32 + phase_progress) / 3.0;
                     }
                 }
@@ -507,47 +542,47 @@ impl GraftApp {
     }
 
     fn render_welcome(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Patch Ready to Apply");
+        ui.heading(&self.title);
+        ui.add_space(12.0);
+
+        let description = self.patch_info.description.as_deref().unwrap_or("Select the folder to patch.");
+        ui.label(description);
+
+        ui.add_space(20.0);
+
+        let select_button = egui::Button::new(egui::RichText::new("Select Folder...").size(18.0))
+            .min_size(egui::vec2(ui.available_width(), 40.0));
+        if ui.add(select_button).clicked() {
+            self.select_folder();
+        }
+
         ui.add_space(16.0);
 
-        ui.group(|ui| {
+        egui::CollapsingHeader::new("Details").show(ui, |ui| {
             ui.label(format!("Graft version: {}", env!("CARGO_PKG_VERSION")));
             ui.label(format!("Patch version: {}", self.patch_info.version));
-            ui.label(format!("Total operations: {}", self.patch_info.entry_count));
+            ui.label(format!(
+                "{} patches | {} additions | {} deletions",
+                self.patch_info.patches, self.patch_info.additions, self.patch_info.deletions
+            ));
+
             ui.add_space(8.0);
+            ui.label("Or enter path manually:");
             ui.horizontal(|ui| {
-                ui.label(format!("{} patches", self.patch_info.patches));
-                ui.separator();
-                ui.label(format!("{} additions", self.patch_info.additions));
-                ui.separator();
-                ui.label(format!("{} deletions", self.patch_info.deletions));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.path_input)
+                        .hint_text("/path/to/folder")
+                        .desired_width(250.0),
+                );
+                let path = PathBuf::from(&self.path_input);
+                let valid = !self.path_input.is_empty() && path.is_absolute();
+                if ui
+                    .add_enabled(valid, egui::Button::new("Use Path"))
+                    .clicked()
+                {
+                    self.start_validation(path);
+                }
             });
-        });
-
-        ui.add_space(24.0);
-
-        ui.horizontal(|ui| {
-            if ui.button("Select Folder...").clicked() {
-                self.select_folder();
-            }
-        });
-
-        ui.add_space(8.0);
-        ui.label("Or enter path manually:");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.path_input)
-                    .hint_text("/path/to/folder")
-                    .desired_width(250.0),
-            );
-            let path = PathBuf::from(&self.path_input);
-            let valid = !self.path_input.is_empty() && path.is_absolute();
-            if ui
-                .add_enabled(valid, egui::Button::new("Use Path"))
-                .clicked()
-            {
-                self.start_validation(path);
-            }
         });
 
         if matches!(self.mode, Mode::Demo) {
@@ -593,16 +628,24 @@ impl GraftApp {
         log: Vec<String>,
         progress: f32,
         current_phase: Option<Phase>,
+        current_operation: Option<String>,
     ) {
         ui.heading("Applying Patch...");
         ui.add_space(16.0);
 
-        ui.add(egui::ProgressBar::new(progress).show_percentage());
-        ui.add_space(8.0);
-
         if let Some(phase) = current_phase {
-            ui.label(format!("Phase: {}", phase));
+            ui.label(format!("Step {} of 3: {}", phase_step(phase), phase));
         }
+        ui.add_space(4.0);
+
+        // The spinner keeps moving while a large file holds the bar still
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(current_operation.as_deref().unwrap_or("Starting..."));
+        });
+        ui.add_space(4.0);
+
+        ui.add(egui::ProgressBar::new(progress).show_percentage());
 
         ui.add_space(8.0);
         Self::render_log(ui, &log);
@@ -645,6 +688,7 @@ impl GraftApp {
                                 current_phase: *current_phase,
                                 completed_phases: new_completed,
                                 phase_total: *phase_total,
+                                current_operation: Some(format!("Patching file_{}.bin", new_completed)),
                                 log: new_log,
                             };
                         }
@@ -1056,8 +1100,9 @@ impl eframe::App for GraftApp {
                     log,
                     progress,
                     current_phase,
+                    current_operation,
                     ..
-                } => self.render_applying(ui, log, progress, current_phase),
+                } => self.render_applying(ui, log, progress, current_phase, current_operation),
                 AppState::Success {
                     path,
                     files_patched,
@@ -1083,14 +1128,31 @@ impl eframe::App for GraftApp {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_size_uses_the_largest_fitting_unit() {
+        assert_eq!(format_size(500), "500 bytes");
+        assert_eq!(format_size(2048), "2.0 KB");
+        assert_eq!(format_size(1_278_324_088), "1.2 GB");
+    }
+}
+
 /// Run the GUI application
 pub fn run(patch_data: Option<&[u8]>) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([400.0, 380.0])
-            .with_min_inner_size([350.0, 340.0]),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([400.0, 380.0])
+        .with_min_inner_size([350.0, 340.0]);
+    // Show the patch's icon in the title bar and taskbar, instead of egui's default.
+    let icon = patch_data
+        .and_then(PatchValidator::read_icon)
+        .and_then(|png| eframe::icon_data::from_png_bytes(&png).ok());
+    if let Some(icon) = icon {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
 
     let app: GraftApp = if let Some(data) = patch_data {
         match GraftApp::new(data.to_vec()) {

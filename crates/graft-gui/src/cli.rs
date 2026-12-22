@@ -92,6 +92,7 @@ pub fn run_headless(
             index,
             total,
             action,
+            ..
         } => {
             println!("  [{}/{}] {}: {}", index + 1, total, format_action(action), file);
         }

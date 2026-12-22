@@ -36,6 +36,12 @@ pub enum ProgressEvent {
         index: usize,
         total: usize,
         action: ProgressAction,
+        /// Size of the files before this one in the current phase
+        bytes_before: u64,
+        /// Size of this file
+        file_bytes: u64,
+        /// Size of all files in the phase
+        total_bytes: u64,
     },
     /// Patch completed successfully
     Done { files_patched: usize },
@@ -72,6 +78,8 @@ pub enum RollbackEvent {
 pub struct PatchRunner {
     patch_dir: PathBuf,
     manifest: Manifest,
+    /// Deletes the extracted patch when the runner is dropped
+    _temp_dir: tempfile::TempDir,
 }
 
 impl PatchRunner {
@@ -93,12 +101,10 @@ impl PatchRunner {
         let manifest = Manifest::load(&manifest_path)
             .map_err(|e| PatchRunnerError::ManifestLoadFailed(format!("Failed to load manifest: {}", e)))?;
 
-        // Keep temp_dir alive by converting to path
-        let patch_dir = temp_dir.keep();
-
         Ok(PatchRunner {
-            patch_dir,
+            patch_dir: temp_dir.path().to_path_buf(),
             manifest,
+            _temp_dir: temp_dir,
         })
     }
 
@@ -120,6 +126,16 @@ impl PatchRunner {
         // Use RefCell to allow multiple closures to borrow on_progress
         let on_progress = RefCell::new(on_progress);
 
+        // Weigh each file by its size, because a single large file can take
+        // most of the time. Files that don't exist yet (additions) count as 1 byte.
+        let file_bytes: Vec<u64> = self
+            .manifest
+            .entries
+            .iter()
+            .map(|entry| fs::metadata(target.join(entry.file())).map_or(1, |m| m.len().max(1)))
+            .collect();
+        let total_bytes: u64 = file_bytes.iter().sum();
+
         // Helper to convert core Progress to ProgressEvent::Operation
         let send_operation = |p: Progress| {
             (on_progress.borrow_mut())(ProgressEvent::Operation {
@@ -127,6 +143,9 @@ impl PatchRunner {
                 index: p.index,
                 total: p.total,
                 action: p.action,
+                bytes_before: file_bytes[..p.index].iter().sum(),
+                file_bytes: file_bytes[p.index],
+                total_bytes,
             });
         };
 
@@ -357,3 +376,59 @@ impl std::fmt::Display for PatchRunnerError {
 }
 
 impl std::error::Error for PatchRunnerError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_core::archive::create_archive_bytes;
+    use tempfile::tempdir;
+
+    #[test]
+    fn runner_deletes_its_extracted_patch_when_dropped() {
+        let patch_dir = tempdir().unwrap();
+        fs::write(
+            patch_dir.path().join("manifest.json"),
+            r#"{"version": 1, "name": "TestPatcher", "entries": []}"#,
+        )
+        .unwrap();
+        let archive_data = create_archive_bytes(patch_dir.path()).unwrap();
+
+        let runner = PatchRunner::new(&archive_data).unwrap();
+        let extracted = runner.patch_dir.clone();
+        assert!(extracted.join("manifest.json").exists());
+
+        drop(runner);
+
+        assert!(!extracted.exists());
+    }
+
+    #[test]
+    fn apply_reports_progress_weighted_by_file_size() {
+        let target_dir = tempdir().unwrap();
+        fs::write(target_dir.path().join("small.bin"), vec![0u8; 10]).unwrap();
+        fs::write(target_dir.path().join("large.bin"), vec![1u8; 1000]).unwrap();
+
+        let mut manifest = Manifest::new(1, "TestPatcher".to_string(), None);
+        for (file, size, byte) in [("small.bin", 10, 0u8), ("large.bin", 1000, 1u8)] {
+            manifest.entries.push(graft_core::utils::manifest::ManifestEntry::Delete {
+                file: file.to_string(),
+                original_hash: graft_core::utils::hash::hash_bytes(&vec![byte; size]),
+            });
+        }
+        let patch_dir = tempdir().unwrap();
+        manifest.save(&patch_dir.path().join("manifest.json")).unwrap();
+        let runner = PatchRunner::new(&create_archive_bytes(patch_dir.path()).unwrap()).unwrap();
+
+        let mut operations = Vec::new();
+        runner
+            .apply(target_dir.path(), |event| {
+                if let ProgressEvent::Operation { file, bytes_before, file_bytes, total_bytes, .. } = event {
+                    operations.push((file, bytes_before, file_bytes, total_bytes));
+                }
+            })
+            .unwrap();
+
+        assert_eq!(operations[0], ("small.bin".to_string(), 0, 10, 1010));
+        assert_eq!(operations[1], ("large.bin".to_string(), 10, 1000, 1010));
+    }
+}

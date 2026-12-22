@@ -42,11 +42,9 @@ where
         }
         match entry {
             ManifestEntry::Patch { file, .. } | ManifestEntry::Delete { file, .. } => {
-                let target_path = target_dir.join(file);
-
                 // Only backup if file exists (delete entries may already be gone)
-                if target_path.exists() {
-                    backup_file(&target_path, backup_dir).map_err(|e| PatchError::BackupFailed {
+                if target_dir.join(file).exists() {
+                    backup_file(target_dir, file, backup_dir).map_err(|e| PatchError::BackupFailed {
                         file: file.clone(),
                         reason: e.to_string(),
                     })?;
@@ -97,8 +95,7 @@ where
         match entry {
             ManifestEntry::Patch { file, .. } => {
                 // Patch entries always have backups (validated to exist)
-                let target_path = target_dir.join(file);
-                restore_file(&target_path, backup_dir).map_err(|e| PatchError::RollbackFailed {
+                restore_file(target_dir, file, backup_dir).map_err(|e| PatchError::RollbackFailed {
                     reason: format!("failed to restore '{}': {}", file, e),
                 })?;
             }
@@ -106,8 +103,7 @@ where
                 // Only restore if we have a backup (file existed before patch)
                 let backup_path = backup_dir.join(file);
                 if backup_path.exists() {
-                    let target_path = target_dir.join(file);
-                    restore_file(&target_path, backup_dir).map_err(|e| {
+                    restore_file(target_dir, file, backup_dir).map_err(|e| {
                         PatchError::RollbackFailed {
                             reason: format!("failed to restore '{}': {}", file, e),
                         }

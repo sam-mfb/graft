@@ -5,6 +5,7 @@ use std::path::Path;
 use graft_core::patch::{ASSETS_DIR, DIFFS_DIR, DIFF_EXTENSION, FILES_DIR, ICON_FILENAME, MANIFEST_FILENAME};
 use graft_core::utils::diff::create_diff;
 use graft_core::utils::dir_scan::{categorize_files, FileChange};
+use graft_core::utils::file_ops::copy_creating_parents;
 use graft_core::utils::hash::hash_bytes;
 use graft_core::utils::manifest::{Manifest, ManifestEntry};
 
@@ -23,6 +24,7 @@ pub fn run(
     version: u32,
     name: &str,
     title: Option<&str>,
+    description: Option<&str>,
     allow_restricted: bool,
 ) -> io::Result<()> {
     let changes = categorize_files(orig_dir, new_dir)?;
@@ -44,6 +46,7 @@ pub fn run(
     }
 
     let mut manifest = Manifest::new(version, name.to_string(), title.map(|s| s.to_string()));
+    manifest.description = description.map(|s| s.to_string());
     manifest.allow_restricted = allow_restricted;
 
     for change in changes {
@@ -60,6 +63,9 @@ pub fn run(
 
                 // Write diff file
                 let diff_path = diffs_dir.join(format!("{}{}", file, DIFF_EXTENSION));
+                if let Some(parent) = diff_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
                 fs::write(&diff_path, &diff_data)?;
 
                 // Compute diff hash
@@ -76,7 +82,7 @@ pub fn run(
                 // Copy new file to files/
                 let src_path = new_dir.join(&file);
                 let dest_path = files_dir.join(&file);
-                fs::copy(&src_path, &dest_path)?;
+                copy_creating_parents(&src_path, &dest_path)?;
 
                 ManifestEntry::Add { file, final_hash }
             }
@@ -126,7 +132,7 @@ mod tests {
         // Create a new file (triggers files/ creation)
         fs::write(new_dir.path().join("added.bin"), b"added").unwrap();
 
-        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, false).unwrap();
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, None, false).unwrap();
 
         assert!(output_dir.path().join("manifest.json").exists());
         assert!(output_dir.path().join("diffs").exists());
@@ -145,7 +151,7 @@ mod tests {
         fs::write(orig_dir.path().join("file.bin"), orig_content).unwrap();
         fs::write(new_dir.path().join("file.bin"), new_content).unwrap();
 
-        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, false).unwrap();
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, None, false).unwrap();
 
         // Read the diff and apply it
         let diff_data = fs::read(output_dir.path().join("diffs").join("file.bin.diff")).unwrap();
@@ -163,7 +169,7 @@ mod tests {
         let content = b"new file content";
         fs::write(new_dir.path().join("new.bin"), content).unwrap();
 
-        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, false).unwrap();
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, None, false).unwrap();
 
         let copied = fs::read(output_dir.path().join("files").join("new.bin")).unwrap();
         assert_eq!(copied, content);
@@ -189,7 +195,7 @@ mod tests {
         fs::write(orig_dir.path().join("unchanged.bin"), b"same").unwrap();
         fs::write(new_dir.path().join("unchanged.bin"), b"same").unwrap();
 
-        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, false).unwrap();
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, None, false).unwrap();
 
         let manifest = Manifest::load(&output_dir.path().join("manifest.json")).unwrap();
 
@@ -222,7 +228,7 @@ mod tests {
         fs::write(orig_dir.path().join("file.bin"), orig_content).unwrap();
         fs::write(new_dir.path().join("file.bin"), new_content).unwrap();
 
-        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, false).unwrap();
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, None, false).unwrap();
 
         let manifest = Manifest::load(&output_dir.path().join("manifest.json")).unwrap();
 
@@ -251,10 +257,23 @@ mod tests {
         let new_dir = tempdir().unwrap();
         let output_dir = tempdir().unwrap();
 
-        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, false).unwrap();
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, None, false).unwrap();
 
         let manifest = Manifest::load(&output_dir.path().join("manifest.json")).unwrap();
         assert!(manifest.entries.is_empty());
+    }
+
+    #[test]
+    fn manifest_contains_the_description() {
+        let orig_dir = tempdir().unwrap();
+        let new_dir = tempdir().unwrap();
+        let output_dir = tempdir().unwrap();
+
+        let description = Some("Select the game folder.");
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, description, false).unwrap();
+
+        let manifest = Manifest::load(&output_dir.path().join("manifest.json")).unwrap();
+        assert_eq!(manifest.description.as_deref(), Some("Select the game folder."));
     }
 
     #[test]
@@ -266,7 +285,7 @@ mod tests {
         // Only a deleted file - no diffs/ or files/ needed
         fs::write(orig_dir.path().join("deleted.bin"), b"deleted").unwrap();
 
-        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, false).unwrap();
+        run(orig_dir.path(), new_dir.path(), output_dir.path(), 1, "TestPatcher", None, None, false).unwrap();
 
         assert!(output_dir.path().join("manifest.json").exists());
         assert!(!output_dir.path().join("diffs").exists());
