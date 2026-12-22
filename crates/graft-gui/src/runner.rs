@@ -36,12 +36,8 @@ pub enum ProgressEvent {
         index: usize,
         total: usize,
         action: ProgressAction,
-        /// Size of the files before this one in the current phase
-        bytes_before: u64,
         /// Size of this file
         file_bytes: u64,
-        /// Size of all files in the phase
-        total_bytes: u64,
     },
     /// Work within the current phase has advanced, also while a single large file is processed
     BytesDone { done: u64, total: u64 },
@@ -141,9 +137,7 @@ impl PatchRunner {
                     index: p.index,
                     total: p.total,
                     action: p.action,
-                    bytes_before: sizes.before(p.index),
                     file_bytes: sizes.sizes[p.index],
-                    total_bytes: sizes.total,
                 });
             }
             (on_progress.borrow_mut())(ProgressEvent::BytesDone { done: sizes.done(&p), total: sizes.total });
@@ -219,13 +213,6 @@ impl PatchRunner {
     /// Also checks path restrictions (unless allow_restricted is set in manifest).
     pub fn validate_target(&self, target: &Path) -> Result<(), PatchError> {
         self.folder_ops().validate_target(target, |_| {})
-    }
-
-    /// Check if target appears to be in patched state
-    ///
-    /// Returns true if all files match their expected post-patch hashes.
-    pub fn is_patched(&self, target: &Path) -> bool {
-        self.folder_ops().is_patched(target, |_| {})
     }
 
     /// Check if backup directory exists in target
@@ -508,16 +495,17 @@ mod tests {
         manifest.save(&patch_dir.path().join("manifest.json")).unwrap();
         let runner = PatchRunner::new(&create_archive_bytes(patch_dir.path()).unwrap()).unwrap();
 
-        let mut operations = Vec::new();
+        // The bytes done in the first phase, which checks both files
+        let mut phases = 0;
+        let mut bytes_done = Vec::new();
         runner
-            .apply(target_dir.path(), |event| {
-                if let ProgressEvent::Operation { file, bytes_before, file_bytes, total_bytes, .. } = event {
-                    operations.push((file, bytes_before, file_bytes, total_bytes));
-                }
+            .apply(target_dir.path(), |event| match event {
+                ProgressEvent::PhaseStarted { .. } => phases += 1,
+                ProgressEvent::BytesDone { done, total } if phases == 1 => bytes_done.push((done, total)),
+                _ => {}
             })
             .unwrap();
 
-        assert_eq!(operations[0], ("small.bin".to_string(), 0, 10, 1010));
-        assert_eq!(operations[1], ("large.bin".to_string(), 10, 1000, 1010));
+        assert_eq!(bytes_done, [(0, 1010), (10, 1010), (10, 1010), (1010, 1010)]);
     }
 }

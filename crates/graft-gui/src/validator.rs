@@ -14,6 +14,11 @@ impl PatchValidator {
     /// Validate patch data and extract info by reading only the manifest.
     /// Does NOT extract files to disk - just reads manifest from archive.
     pub fn validate(data: &[u8]) -> Result<PatchInfo, PatchValidationError> {
+        Ok(PatchInfo::from_manifest(&Self::read_manifest(data)?))
+    }
+
+    /// Read the manifest from patch data, without extracting anything else.
+    pub fn read_manifest(data: &[u8]) -> Result<Manifest, PatchValidationError> {
         let decoder = GzDecoder::new(data);
         let mut archive = Archive::new(decoder);
 
@@ -40,7 +45,7 @@ impl PatchValidator {
                     PatchValidationError::ManifestInvalid(format!("Invalid manifest JSON: {}", e))
                 })?;
 
-                return Ok(PatchInfo::from_manifest(&manifest));
+                return Ok(manifest);
             }
         }
 
