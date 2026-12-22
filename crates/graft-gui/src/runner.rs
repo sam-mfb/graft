@@ -72,6 +72,8 @@ pub enum RollbackEvent {
 pub struct PatchRunner {
     patch_dir: PathBuf,
     manifest: Manifest,
+    /// Deletes the extracted patch when the runner is dropped
+    _temp_dir: tempfile::TempDir,
 }
 
 impl PatchRunner {
@@ -93,12 +95,10 @@ impl PatchRunner {
         let manifest = Manifest::load(&manifest_path)
             .map_err(|e| PatchRunnerError::ManifestLoadFailed(format!("Failed to load manifest: {}", e)))?;
 
-        // Keep temp_dir alive by converting to path
-        let patch_dir = temp_dir.keep();
-
         Ok(PatchRunner {
-            patch_dir,
+            patch_dir: temp_dir.path().to_path_buf(),
             manifest,
+            _temp_dir: temp_dir,
         })
     }
 
@@ -357,3 +357,29 @@ impl std::fmt::Display for PatchRunnerError {
 }
 
 impl std::error::Error for PatchRunnerError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_core::archive::create_archive_bytes;
+    use tempfile::tempdir;
+
+    #[test]
+    fn runner_deletes_its_extracted_patch_when_dropped() {
+        let patch_dir = tempdir().unwrap();
+        fs::write(
+            patch_dir.path().join("manifest.json"),
+            r#"{"version": 1, "name": "TestPatcher", "entries": []}"#,
+        )
+        .unwrap();
+        let archive_data = create_archive_bytes(patch_dir.path()).unwrap();
+
+        let runner = PatchRunner::new(&archive_data).unwrap();
+        let extracted = runner.patch_dir.clone();
+        assert!(extracted.join("manifest.json").exists());
+
+        drop(runner);
+
+        assert!(!extracted.exists());
+    }
+}
