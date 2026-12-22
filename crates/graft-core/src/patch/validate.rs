@@ -1,11 +1,10 @@
 use crate::patch::constants::{DIFFS_DIR, DIFF_EXTENSION, FILES_DIR, MANIFEST_FILENAME};
 use crate::patch::error::PatchError;
-use crate::patch::verify::verify_entry;
+use crate::patch::verify::verify_entry_with_progress;
 use crate::patch::{Progress, ProgressAction};
 use crate::path_restrictions;
-use crate::utils::hash::hash_bytes;
+use crate::utils::hash::hash_file;
 use crate::utils::manifest::{Manifest, ManifestEntry};
-use std::fs;
 use std::path::Path;
 
 /// Validate that a patch directory contains all required files.
@@ -79,14 +78,12 @@ where
             ManifestEntry::Delete { .. } => ProgressAction::Validating,
         };
 
-        if let Some(ref mut callback) = on_progress {
-            callback(Progress {
-                file: entry.file(),
-                index,
-                total,
-                action,
-            });
-        }
+        let mut report = |fraction| {
+            if let Some(callback) = on_progress.as_mut() {
+                callback(Progress { file: entry.file(), index, total, action, fraction });
+            }
+        };
+        report(0.0);
         match entry {
             ManifestEntry::Patch {
                 file,
@@ -102,12 +99,10 @@ where
                     });
                 }
 
-                let data = fs::read(&target_path).map_err(|e| PatchError::ValidationFailed {
+                let actual_hash = hash_file(&target_path, &mut report).map_err(|e| PatchError::ValidationFailed {
                     file: file.clone(),
                     reason: format!("failed to read file: {}", e),
                 })?;
-
-                let actual_hash = hash_bytes(&data);
                 if &actual_hash != original_hash {
                     return Err(PatchError::ValidationFailed {
                         file: file.clone(),
@@ -133,12 +128,10 @@ where
 
                 // Only validate hash if file exists - already gone is fine
                 if target_path.exists() {
-                    let data = fs::read(&target_path).map_err(|e| PatchError::ValidationFailed {
+                    let actual_hash = hash_file(&target_path, &mut report).map_err(|e| PatchError::ValidationFailed {
                         file: file.clone(),
                         reason: format!("failed to read file: {}", e),
                     })?;
-
-                    let actual_hash = hash_bytes(&data);
                     if &actual_hash != original_hash {
                         return Err(PatchError::ValidationFailed {
                             file: file.clone(),
@@ -180,14 +173,12 @@ where
             ManifestEntry::Delete { .. } => ProgressAction::Validating,
         };
 
-        if let Some(ref mut callback) = on_progress {
-            callback(Progress {
-                file: entry.file(),
-                index,
-                total,
-                action,
-            });
-        }
+        let mut report = |fraction| {
+            if let Some(callback) = on_progress.as_mut() {
+                callback(Progress { file: entry.file(), index, total, action, fraction });
+            }
+        };
+        report(0.0);
         match entry {
             ManifestEntry::Patch {
                 file,
@@ -200,10 +191,9 @@ where
                         reason: format!("backup file not found: {}", file),
                     });
                 }
-                let data = fs::read(&backup_path).map_err(|e| PatchError::RollbackFailed {
+                let actual_hash = hash_file(&backup_path, &mut report).map_err(|e| PatchError::RollbackFailed {
                     reason: format!("failed to read backup '{}': {}", file, e),
                 })?;
-                let actual_hash = hash_bytes(&data);
                 if &actual_hash != original_hash {
                     return Err(PatchError::RollbackFailed {
                         reason: format!(
@@ -216,10 +206,9 @@ where
             ManifestEntry::Delete { file, original_hash } => {
                 let backup_path = backup_dir.join(file);
                 if backup_path.exists() {
-                    let data = fs::read(&backup_path).map_err(|e| PatchError::RollbackFailed {
+                    let actual_hash = hash_file(&backup_path, &mut report).map_err(|e| PatchError::RollbackFailed {
                         reason: format!("failed to read backup '{}': {}", file, e),
                     })?;
-                    let actual_hash = hash_bytes(&data);
                     if &actual_hash != original_hash {
                         return Err(PatchError::RollbackFailed {
                             reason: format!(
@@ -257,16 +246,15 @@ where
 {
     let total = entries.len();
     for (index, entry) in entries.iter().enumerate() {
-        if let Some(ref mut callback) = on_progress {
-            callback(Progress {
-                file: entry.file(),
-                index,
-                total,
-                action: ProgressAction::Validating,
-            });
-        }
+        let mut report = |fraction| {
+            if let Some(callback) = on_progress.as_mut() {
+                let action = ProgressAction::Validating;
+                callback(Progress { file: entry.file(), index, total, action, fraction });
+            }
+        };
+        report(0.0);
 
-        verify_entry(entry, target_dir)?;
+        verify_entry_with_progress(entry, target_dir, &mut report)?;
     }
     Ok(())
 }

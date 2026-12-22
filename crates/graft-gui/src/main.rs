@@ -33,6 +33,7 @@
 //! - **Headless rollback**: `graft-gui headless rollback <path>` - undo a patch
 
 mod cli;
+mod folder_search;
 mod gui;
 mod runner;
 mod self_read;

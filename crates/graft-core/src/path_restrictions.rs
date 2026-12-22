@@ -314,6 +314,7 @@ mod tests {
             version: 1,
             name: "TestPatcher".to_string(),
             title: None,
+            description: None,
             allow_restricted: true,
             entries: vec![ManifestEntry::Patch {
                 file: "../../../etc/passwd".to_string(),
@@ -333,6 +334,7 @@ mod tests {
             version: 1,
             name: "TestPatcher".to_string(),
             title: None,
+            description: None,
             allow_restricted: false,
             entries: vec![ManifestEntry::Patch {
                 file: "../secret.txt".to_string(),

@@ -152,6 +152,9 @@ enum PatchCommands {
         /// Window title for the patcher application
         #[arg(long)]
         title: Option<String>,
+        /// Text for the patcher's welcome screen, such as which folder to select
+        #[arg(long)]
+        description: Option<String>,
         /// Allow patching restricted paths (system dirs, executables)
         #[arg(long)]
         allow_restricted: bool,
@@ -260,9 +263,10 @@ fn main() {
                 version,
                 name,
                 title,
+                description,
                 allow_restricted,
             } => {
-                match graft::commands::patch_create::run(&orig, &new, &output, version, &name, title.as_deref(), allow_restricted) {
+                match graft::commands::patch_create::run(&orig, &new, &output, version, &name, title.as_deref(), description.as_deref(), allow_restricted) {
                     Ok(()) => {
                         println!("Patch created at {}", output.display());
                     }

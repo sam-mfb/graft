@@ -14,6 +14,11 @@ impl PatchValidator {
     /// Validate patch data and extract info by reading only the manifest.
     /// Does NOT extract files to disk - just reads manifest from archive.
     pub fn validate(data: &[u8]) -> Result<PatchInfo, PatchValidationError> {
+        Ok(PatchInfo::from_manifest(&Self::read_manifest(data)?))
+    }
+
+    /// Read the manifest from patch data, without extracting anything else.
+    pub fn read_manifest(data: &[u8]) -> Result<Manifest, PatchValidationError> {
         let decoder = GzDecoder::new(data);
         let mut archive = Archive::new(decoder);
 
@@ -40,11 +45,26 @@ impl PatchValidator {
                     PatchValidationError::ManifestInvalid(format!("Invalid manifest JSON: {}", e))
                 })?;
 
-                return Ok(PatchInfo::from_manifest(&manifest));
+                return Ok(manifest);
             }
         }
 
         Err(PatchValidationError::ManifestNotFound)
+    }
+
+    /// Read the patcher icon (.graft_assets/icon.png) from patch data, if the patch has one.
+    pub fn read_icon(data: &[u8]) -> Option<Vec<u8>> {
+        let icon_path = std::path::Path::new(patch::ASSETS_DIR).join(patch::ICON_FILENAME);
+        let mut archive = Archive::new(GzDecoder::new(data));
+        for entry in archive.entries().ok()? {
+            let mut entry = entry.ok()?;
+            if entry.path().ok()?.ends_with(&icon_path) {
+                let mut icon = Vec::new();
+                entry.read_to_end(&mut icon).ok()?;
+                return Some(icon);
+            }
+        }
+        None
     }
 }
 
@@ -95,5 +115,25 @@ mod tests {
         let info = PatchValidator::validate(&archive_data).unwrap();
         assert_eq!(info.name, "TestPatcher");
         assert_eq!(info.title, Some("My Test Title".to_string()));
+    }
+
+    #[test]
+    fn read_icon_returns_the_icon_from_the_archive() {
+        let patch_dir = tempdir().unwrap();
+        fs::write(patch_dir.path().join("manifest.json"), r#"{"version": 1, "entries": []}"#).unwrap();
+        fs::create_dir(patch_dir.path().join(patch::ASSETS_DIR)).unwrap();
+        fs::write(patch_dir.path().join(patch::ASSETS_DIR).join(patch::ICON_FILENAME), b"png bytes").unwrap();
+
+        let archive_data = create_archive_bytes(patch_dir.path()).unwrap();
+        assert_eq!(PatchValidator::read_icon(&archive_data), Some(b"png bytes".to_vec()));
+    }
+
+    #[test]
+    fn read_icon_returns_none_when_the_patch_has_no_icon() {
+        let patch_dir = tempdir().unwrap();
+        fs::write(patch_dir.path().join("manifest.json"), r#"{"version": 1, "entries": []}"#).unwrap();
+
+        let archive_data = create_archive_bytes(patch_dir.path()).unwrap();
+        assert_eq!(PatchValidator::read_icon(&archive_data), None);
     }
 }

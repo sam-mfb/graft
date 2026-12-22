@@ -254,6 +254,15 @@ graft patch create original/ modified/ my-patch/ -v 1 --title "My Game Patcher"
 
 Or edit `my-patch/manifest.json` directly to change the `"title"` field.
 
+#### Welcome Text
+
+Set the text that the patcher's welcome screen shows above the folder button, for example which folder to select:
+```bash
+graft patch create original/ modified/ my-patch/ -v 1 --description "Select the folder you installed My Game in."
+```
+
+Or edit the `"description"` field in `my-patch/manifest.json`. Without one, the patcher asks to select the folder to patch.
+
 #### Custom Icon
 
 Replace the default icon by placing your own PNG file in the patch folder:
