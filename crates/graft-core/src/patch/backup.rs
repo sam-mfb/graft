@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::patch::PatchError;
 use crate::patch::{Progress, ProgressAction};
-use crate::utils::file_ops::{backup_file, restore_file};
+use crate::utils::file_ops::{backup_file_with_progress, restore_file_with_progress};
 use crate::utils::manifest::ManifestEntry;
 
 /// Backup all files that will be modified or deleted.
@@ -32,19 +32,17 @@ where
             ManifestEntry::Add { .. } => ProgressAction::Skipping,
         };
 
-        if let Some(ref mut callback) = on_progress {
-            callback(Progress {
-                file: entry.file(),
-                index,
-                total,
-                action,
-            });
-        }
+        let mut report = |fraction| {
+            if let Some(callback) = on_progress.as_mut() {
+                callback(Progress { file: entry.file(), index, total, action, fraction });
+            }
+        };
+        report(0.0);
         match entry {
             ManifestEntry::Patch { file, .. } | ManifestEntry::Delete { file, .. } => {
                 // Only backup if file exists (delete entries may already be gone)
                 if target_dir.join(file).exists() {
-                    backup_file(target_dir, file, backup_dir).map_err(|e| PatchError::BackupFailed {
+                    backup_file_with_progress(target_dir, file, backup_dir, &mut report).map_err(|e| PatchError::BackupFailed {
                         file: file.clone(),
                         reason: e.to_string(),
                     })?;
@@ -84,18 +82,16 @@ where
             ManifestEntry::Delete { .. } => ProgressAction::Restoring,
         };
 
-        if let Some(ref mut callback) = on_progress {
-            callback(Progress {
-                file: entry.file(),
-                index,
-                total,
-                action,
-            });
-        }
+        let mut report = |fraction| {
+            if let Some(callback) = on_progress.as_mut() {
+                callback(Progress { file: entry.file(), index, total, action, fraction });
+            }
+        };
+        report(0.0);
         match entry {
             ManifestEntry::Patch { file, .. } => {
                 // Patch entries always have backups (validated to exist)
-                restore_file(target_dir, file, backup_dir).map_err(|e| PatchError::RollbackFailed {
+                restore_file_with_progress(target_dir, file, backup_dir, &mut report).map_err(|e| PatchError::RollbackFailed {
                     reason: format!("failed to restore '{}': {}", file, e),
                 })?;
             }
@@ -103,7 +99,7 @@ where
                 // Only restore if we have a backup (file existed before patch)
                 let backup_path = backup_dir.join(file);
                 if backup_path.exists() {
-                    restore_file(target_dir, file, backup_dir).map_err(|e| {
+                    restore_file_with_progress(target_dir, file, backup_dir, &mut report).map_err(|e| {
                         PatchError::RollbackFailed {
                             reason: format!("failed to restore '{}': {}", file, e),
                         }

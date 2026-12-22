@@ -39,12 +39,25 @@ pub struct Progress<'a> {
     pub total: usize,
     /// Action being performed
     pub action: ProgressAction,
+    /// Share of this file's work that is done: 0.0 in the first report for a file,
+    /// which announces it, then rising while a large file is processed.
+    pub fraction: f32,
 }
 
 // Re-export public items
-pub use apply::{apply_entries, apply_entry};
+pub use apply::{apply_entries, apply_entry, apply_entry_with_progress};
 pub use backup::{backup_entries, rollback};
 pub use constants::{ASSETS_DIR, BACKUP_DIR, DIFFS_DIR, DIFF_EXTENSION, FILES_DIR, ICON_FILENAME, MANIFEST_FILENAME};
 pub use error::PatchError;
 pub use validate::{validate_backup, validate_entries, validate_patch_dir, validate_patched_entries, validate_path_restrictions};
-pub use verify::verify_entry;
+pub use verify::{verify_entry, verify_entry_with_progress};
+
+/// Map a fraction of one step onto the part of a file's work from `start` to `end`,
+/// so that several steps on the same file report one rising fraction.
+pub(crate) fn progress_range(
+    on_fraction: &mut dyn FnMut(f32),
+    start: f32,
+    end: f32,
+) -> impl FnMut(f32) + '_ {
+    move |fraction| on_fraction(start + fraction * (end - start))
+}

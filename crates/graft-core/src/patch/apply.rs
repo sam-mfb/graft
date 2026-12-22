@@ -2,10 +2,10 @@ use std::fs;
 use std::path::Path;
 
 use crate::patch::backup::rollback;
-use crate::patch::verify::verify_entry;
-use crate::patch::{PatchError, Progress, ProgressAction, DIFFS_DIR, DIFF_EXTENSION, FILES_DIR};
-use crate::utils::diff::apply_diff;
-use crate::utils::file_ops::copy_creating_parents;
+use crate::patch::verify::verify_entry_with_progress;
+use crate::patch::{progress_range, PatchError, Progress, ProgressAction, DIFFS_DIR, DIFF_EXTENSION, FILES_DIR};
+use crate::utils::diff::apply_diff_with_progress;
+use crate::utils::file_ops::{copy_with_progress, read_with_progress, write_with_progress};
 use crate::utils::manifest::ManifestEntry;
 
 /// Apply a single manifest entry to the target directory.
@@ -17,6 +17,16 @@ pub fn apply_entry(
     entry: &ManifestEntry,
     target_dir: &Path,
     patch_dir: &Path,
+) -> Result<(), PatchError> {
+    apply_entry_with_progress(entry, target_dir, patch_dir, &mut |_| {})
+}
+
+/// Like [`apply_entry`], reporting the share of the entry's work done so far to `on_fraction`.
+pub fn apply_entry_with_progress(
+    entry: &ManifestEntry,
+    target_dir: &Path,
+    patch_dir: &Path,
+    on_fraction: &mut dyn FnMut(f32),
 ) -> Result<(), PatchError> {
     match entry {
         ManifestEntry::Patch { file, .. } => {
@@ -39,26 +49,30 @@ pub fn apply_entry(
                 });
             }
 
-            let original_data = fs::read(&target_path).map_err(|e| PatchError::ApplyFailed {
-                file: file.clone(),
-                reason: format!("failed to read original file: {}", e),
-            })?;
-
-            let diff_data = fs::read(&diff_path).map_err(|e| PatchError::ApplyFailed {
-                file: file.clone(),
-                reason: format!("failed to read diff file: {}", e),
-            })?;
-
-            let patched_data =
-                apply_diff(&original_data, &diff_data).map_err(|e| PatchError::ApplyFailed {
+            let original_data = read_with_progress(&target_path, &mut progress_range(on_fraction, 0.0, 0.25))
+                .map_err(|e| PatchError::ApplyFailed {
                     file: file.clone(),
-                    reason: format!("failed to apply diff: {}", e),
+                    reason: format!("failed to read original file: {}", e),
                 })?;
 
-            fs::write(&target_path, patched_data).map_err(|e| PatchError::ApplyFailed {
-                file: file.clone(),
-                reason: format!("failed to write patched file: {}", e),
-            })?;
+            let diff_data = read_with_progress(&diff_path, &mut progress_range(on_fraction, 0.25, 0.4))
+                .map_err(|e| PatchError::ApplyFailed {
+                    file: file.clone(),
+                    reason: format!("failed to read diff file: {}", e),
+                })?;
+
+            let patched_data =
+                apply_diff_with_progress(&original_data, &diff_data, &mut progress_range(on_fraction, 0.4, 0.75))
+                    .map_err(|e| PatchError::ApplyFailed {
+                        file: file.clone(),
+                        reason: format!("failed to apply diff: {}", e),
+                    })?;
+
+            write_with_progress(&target_path, &patched_data, &mut progress_range(on_fraction, 0.75, 1.0))
+                .map_err(|e| PatchError::ApplyFailed {
+                    file: file.clone(),
+                    reason: format!("failed to write patched file: {}", e),
+                })?;
         }
         ManifestEntry::Add { file, .. } => {
             let source_path = patch_dir.join(FILES_DIR).join(file);
@@ -72,7 +86,7 @@ pub fn apply_entry(
                 });
             }
 
-            copy_creating_parents(&source_path, &target_path).map_err(|e| PatchError::ApplyFailed {
+            copy_with_progress(&source_path, &target_path, on_fraction).map_err(|e| PatchError::ApplyFailed {
                 file: file.clone(),
                 reason: format!("failed to copy new file: {}", e),
             })?;
@@ -122,21 +136,19 @@ where
             ManifestEntry::Delete { .. } => ProgressAction::Deleting,
         };
 
-        if let Some(ref mut callback) = on_progress {
-            callback(Progress {
-                file: entry.file(),
-                index,
-                total,
-                action,
-            });
-        }
+        let mut report = |fraction| {
+            if let Some(callback) = on_progress.as_mut() {
+                callback(Progress { file: entry.file(), index, total, action, fraction });
+            }
+        };
+        report(0.0);
 
-        if let Err(e) = apply_entry(entry, target_dir, patch_dir) {
+        if let Err(e) = apply_entry_with_progress(entry, target_dir, patch_dir, &mut progress_range(&mut report, 0.0, 0.7)) {
             rollback(&applied, target_dir, backup_dir, None::<fn(Progress)>)?;
             return Err(e);
         }
 
-        if let Err(e) = verify_entry(entry, target_dir) {
+        if let Err(e) = verify_entry_with_progress(entry, target_dir, &mut progress_range(&mut report, 0.7, 1.0)) {
             rollback(&applied, target_dir, backup_dir, None::<fn(Progress)>)?;
             return Err(e);
         }
@@ -188,6 +200,41 @@ mod tests {
 
         let result = fs::read(target_dir.path().join("file.bin")).unwrap();
         assert_eq!(result, new_content);
+    }
+
+    #[test]
+    fn apply_entries_reports_rising_progress_while_patching_a_large_file() {
+        let target_dir = tempdir().unwrap();
+        let patch_dir = tempdir().unwrap();
+        let backup_dir = tempdir().unwrap();
+
+        // A file of more than two chunks, and a diff of a single bsdiff block that adds 1 to
+        // every byte: the lengths of the mixed and the copied data, the seek offset, the data.
+        let length = crate::utils::hash::CHUNK_SIZE * 2 + 1;
+        fs::write(target_dir.path().join("big.bin"), vec![0u8; length]).unwrap();
+        let mut diff_data = Vec::new();
+        diff_data.extend((length as u64).to_le_bytes());
+        diff_data.extend(0u64.to_le_bytes());
+        diff_data.extend(0u64.to_le_bytes());
+        diff_data.extend(std::iter::repeat_n(1u8, length));
+        fs::create_dir_all(patch_dir.path().join(DIFFS_DIR)).unwrap();
+        fs::write(patch_dir.path().join(DIFFS_DIR).join(format!("big.bin{}", DIFF_EXTENSION)), &diff_data).unwrap();
+
+        let entry = ManifestEntry::Patch {
+            file: "big.bin".to_string(),
+            original_hash: hash_bytes(&vec![0u8; length]),
+            diff_hash: hash_bytes(&diff_data),
+            final_hash: hash_bytes(&vec![1u8; length]),
+        };
+
+        let mut fractions = Vec::new();
+        let on_progress = |progress: Progress| fractions.push(progress.fraction);
+        apply_entries(&[entry], target_dir.path(), patch_dir.path(), backup_dir.path(), Some(on_progress)).unwrap();
+
+        assert_eq!(fractions.first(), Some(&0.0));
+        assert!(fractions.len() > 10);
+        assert!(fractions.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(*fractions.last().unwrap() > 0.99);
     }
 
     #[test]

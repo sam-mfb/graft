@@ -43,6 +43,8 @@ pub enum ProgressEvent {
         /// Size of all files in the phase
         total_bytes: u64,
     },
+    /// Work within the current phase has advanced, also while a single large file is processed
+    BytesDone { done: u64, total: u64 },
     /// Patch completed successfully
     Done { files_patched: usize },
     /// An error occurred
@@ -68,6 +70,8 @@ pub enum RollbackEvent {
         total: usize,
         action: ProgressAction,
     },
+    /// Share of the whole rollback that is done, checks included, from 0.0 to 1.0
+    Advanced { fraction: f32 },
     /// Rollback completed successfully
     Done { files_restored: usize },
     /// An error occurred during rollback
@@ -126,27 +130,23 @@ impl PatchRunner {
         // Use RefCell to allow multiple closures to borrow on_progress
         let on_progress = RefCell::new(on_progress);
 
-        // Weigh each file by its size, because a single large file can take
-        // most of the time. Files that don't exist yet (additions) count as 1 byte.
-        let file_bytes: Vec<u64> = self
-            .manifest
-            .entries
-            .iter()
-            .map(|entry| fs::metadata(target.join(entry.file())).map_or(1, |m| m.len().max(1)))
-            .collect();
-        let total_bytes: u64 = file_bytes.iter().sum();
+        let sizes = FileSizes::new(&self.manifest, target);
 
-        // Helper to convert core Progress to ProgressEvent::Operation
+        // Convert core Progress to an Operation event for each file it announces,
+        // and to BytesDone events for the work done on it
         let send_operation = |p: Progress| {
-            (on_progress.borrow_mut())(ProgressEvent::Operation {
-                file: p.file.to_owned(),
-                index: p.index,
-                total: p.total,
-                action: p.action,
-                bytes_before: file_bytes[..p.index].iter().sum(),
-                file_bytes: file_bytes[p.index],
-                total_bytes,
-            });
+            if p.fraction == 0.0 {
+                (on_progress.borrow_mut())(ProgressEvent::Operation {
+                    file: p.file.to_owned(),
+                    index: p.index,
+                    total: p.total,
+                    action: p.action,
+                    bytes_before: sizes.before(p.index),
+                    file_bytes: sizes.sizes[p.index],
+                    total_bytes: sizes.total,
+                });
+            }
+            (on_progress.borrow_mut())(ProgressEvent::BytesDone { done: sizes.done(&p), total: sizes.total });
         };
 
         // Validation phase
@@ -218,21 +218,70 @@ impl PatchRunner {
     ///
     /// Also checks path restrictions (unless allow_restricted is set in manifest).
     pub fn validate_target(&self, target: &Path) -> Result<(), PatchError> {
-        // Check path restrictions first
-        patch::validate_path_restrictions(&self.manifest, target)?;
-        patch::validate_entries(&self.manifest.entries, target, None::<fn(Progress)>)
+        self.folder_ops().validate_target(target, |_| {})
     }
 
     /// Check if target appears to be in patched state
     ///
     /// Returns true if all files match their expected post-patch hashes.
     pub fn is_patched(&self, target: &Path) -> bool {
-        patch::validate_patched_entries(&self.manifest.entries, target, None::<fn(Progress)>).is_ok()
+        self.folder_ops().is_patched(target, |_| {})
     }
 
     /// Check if backup directory exists in target
     pub fn has_backup(target: &Path) -> bool {
         target.join(BACKUP_DIR).exists()
+    }
+
+    /// Perform rollback with validation and progress reporting, see [`FolderOps::rollback`]
+    pub fn rollback<F>(&self, target: &Path, force: bool, on_progress: F) -> Result<(), PatchError>
+    where
+        F: FnMut(RollbackEvent),
+    {
+        self.folder_ops().rollback(target, force, on_progress)
+    }
+
+    /// Delete the backup directory
+    pub fn delete_backup(target: &Path) -> std::io::Result<()> {
+        let backup_dir = target.join(BACKUP_DIR);
+        if backup_dir.exists() {
+            remove_dir_all_robust(&backup_dir)?;
+        }
+        Ok(())
+    }
+
+    fn folder_ops(&self) -> FolderOps {
+        FolderOps::new(self.manifest.clone())
+    }
+}
+
+/// The folder checks and the rollback, which need only the patch's manifest,
+/// so that they can start without unpacking the whole patch first.
+pub struct FolderOps {
+    manifest: Manifest,
+}
+
+impl FolderOps {
+    pub fn new(manifest: Manifest) -> Self {
+        FolderOps { manifest }
+    }
+
+    /// Validate that target folder can be patched, see [`PatchRunner::validate_target`].
+    /// `on_fraction` receives the share of all files' bytes checked so far.
+    pub fn validate_target(&self, target: &Path, mut on_fraction: impl FnMut(f32)) -> Result<(), PatchError> {
+        // Check path restrictions first
+        patch::validate_path_restrictions(&self.manifest, target)?;
+        let sizes = FileSizes::new(&self.manifest, target);
+        patch::validate_entries(&self.manifest.entries, target, Some(|p: Progress| on_fraction(sizes.fraction(&p))))
+    }
+
+    /// Check if target appears to be in patched state: true if all files match their
+    /// expected post-patch hashes. `on_fraction` receives the share of all files' bytes
+    /// checked so far.
+    pub fn is_patched(&self, target: &Path, mut on_fraction: impl FnMut(f32)) -> bool {
+        let sizes = FileSizes::new(&self.manifest, target);
+        let report = Some(|p: Progress| on_fraction(sizes.fraction(&p)));
+        patch::validate_patched_entries(&self.manifest.entries, target, report).is_ok()
     }
 
     /// Perform rollback with validation and progress reporting
@@ -256,15 +305,23 @@ impl PatchRunner {
             });
         }
 
+        // Weigh each file by the size of its backup, and each of the two or three
+        // steps below equally
+        let sizes = FileSizes::new(&self.manifest, &backup_dir);
+        let steps = if force { 2 } else { 3 };
+        let on_progress = RefCell::new(on_progress);
+        let advance = |step: usize, p: &Progress| {
+            let fraction = (step as f32 + sizes.fraction(p)) / steps as f32;
+            (on_progress.borrow_mut())(RollbackEvent::Advanced { fraction });
+        };
+
         // Validate target (patched files) unless force
         if !force {
-            on_progress(RollbackEvent::ValidatingTarget);
-            if let Err(e) = patch::validate_patched_entries(
-                &self.manifest.entries,
-                target,
-                None::<fn(Progress)>,
-            ) {
-                on_progress(RollbackEvent::TargetModified {
+            (on_progress.borrow_mut())(RollbackEvent::ValidatingTarget);
+            if let Err(e) =
+                patch::validate_patched_entries(&self.manifest.entries, target, Some(|p: Progress| advance(0, &p)))
+            {
+                (on_progress.borrow_mut())(RollbackEvent::TargetModified {
                     reason: e.to_string(),
                 });
                 return Err(e);
@@ -272,9 +329,12 @@ impl PatchRunner {
         }
 
         // Always validate backup integrity
-        on_progress(RollbackEvent::ValidatingBackup);
-        if let Err(e) = patch::validate_backup(&self.manifest.entries, &backup_dir, None::<fn(Progress)>) {
-            on_progress(RollbackEvent::Error {
+        (on_progress.borrow_mut())(RollbackEvent::ValidatingBackup);
+        let step = steps - 2;
+        if let Err(e) =
+            patch::validate_backup(&self.manifest.entries, &backup_dir, Some(|p: Progress| advance(step, &p)))
+        {
+            (on_progress.borrow_mut())(RollbackEvent::Error {
                 message: format!("Backup validation failed: {}", e),
             });
             return Err(e);
@@ -284,28 +344,57 @@ impl PatchRunner {
         let entries: Vec<_> = self.manifest.entries.iter().collect();
         let total = entries.len();
         patch::rollback(&entries, target, &backup_dir, Some(|p: Progress| {
-            on_progress(RollbackEvent::Rolling {
-                file: p.file.to_owned(),
-                index: p.index,
-                total: p.total,
-                action: p.action,
-            });
+            if p.fraction == 0.0 {
+                (on_progress.borrow_mut())(RollbackEvent::Rolling {
+                    file: p.file.to_owned(),
+                    index: p.index,
+                    total: p.total,
+                    action: p.action,
+                });
+            }
+            advance(steps - 1, &p);
         }))?;
 
-        on_progress(RollbackEvent::Done {
+        (on_progress.borrow_mut())(RollbackEvent::Done {
             files_restored: total,
         });
 
         Ok(())
     }
+}
 
-    /// Delete the backup directory
-    pub fn delete_backup(target: &Path) -> std::io::Result<()> {
-        let backup_dir = target.join(BACKUP_DIR);
-        if backup_dir.exists() {
-            remove_dir_all_robust(&backup_dir)?;
-        }
-        Ok(())
+/// Sizes of the files a manifest names, so that progress counts bytes instead of files:
+/// a single large file can take most of the time. Files that don't exist, such as
+/// additions before they're applied, count as 1 byte.
+struct FileSizes {
+    sizes: Vec<u64>,
+    total: u64,
+}
+
+impl FileSizes {
+    fn new(manifest: &Manifest, base: &Path) -> Self {
+        let sizes: Vec<u64> = manifest
+            .entries
+            .iter()
+            .map(|entry| fs::metadata(base.join(entry.file())).map_or(1, |m| m.len().max(1)))
+            .collect();
+        let total = sizes.iter().sum::<u64>().max(1);
+        FileSizes { sizes, total }
+    }
+
+    /// Size of the files before the one at `index`
+    fn before(&self, index: usize) -> u64 {
+        self.sizes[..index].iter().sum()
+    }
+
+    /// Bytes done once the file that `progress` names is `progress.fraction` done
+    fn done(&self, progress: &Progress) -> u64 {
+        self.before(progress.index) + (progress.fraction as f64 * self.sizes[progress.index] as f64) as u64
+    }
+
+    /// Share of all files' bytes done once the file that `progress` names is `progress.fraction` done
+    fn fraction(&self, progress: &Progress) -> f32 {
+        (self.done(progress) as f64 / self.total as f64) as f32
     }
 }
 

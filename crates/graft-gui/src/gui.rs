@@ -352,6 +352,12 @@ impl GraftApp {
                         *progress = (*completed_phases as f32 + phase_progress) / 3.0;
                     }
                 }
+                ProgressEvent::BytesDone { done, total } => {
+                    if let AppState::Applying { progress, completed_phases, .. } = &mut self.state {
+                        let phase_progress = done as f32 / total.max(1) as f32;
+                        *progress = (*completed_phases as f32 + phase_progress) / 3.0;
+                    }
+                }
                 ProgressEvent::Done { files_patched } => {
                     if let AppState::Applying { path, log, .. } = &self.state {
                         self.state = AppState::Success {
@@ -430,7 +436,7 @@ impl GraftApp {
 
         for event in messages {
             match event {
-                RollbackEvent::ValidatingTarget | RollbackEvent::ValidatingBackup => {
+                RollbackEvent::ValidatingTarget | RollbackEvent::ValidatingBackup | RollbackEvent::Advanced { .. } => {
                     // Could add log messages here if desired
                 }
                 RollbackEvent::TargetModified { reason } => {

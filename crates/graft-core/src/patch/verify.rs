@@ -1,8 +1,7 @@
-use std::fs;
 use std::path::Path;
 
 use crate::patch::PatchError;
-use crate::utils::hash::hash_bytes;
+use crate::utils::hash::hash_file;
 use crate::utils::manifest::ManifestEntry;
 
 /// Verify a single manifest entry after it has been applied.
@@ -11,6 +10,15 @@ use crate::utils::manifest::ManifestEntry;
 /// - Add: verifies file matches final_hash
 /// - Delete: verifies file no longer exists
 pub fn verify_entry(entry: &ManifestEntry, target_dir: &Path) -> Result<(), PatchError> {
+    verify_entry_with_progress(entry, target_dir, &mut |_| {})
+}
+
+/// Like [`verify_entry`], reporting the share of the file checked so far to `on_fraction`.
+pub fn verify_entry_with_progress(
+    entry: &ManifestEntry,
+    target_dir: &Path,
+    on_fraction: &mut dyn FnMut(f32),
+) -> Result<(), PatchError> {
     match entry {
         ManifestEntry::Patch {
             file, final_hash, ..
@@ -18,13 +26,11 @@ pub fn verify_entry(entry: &ManifestEntry, target_dir: &Path) -> Result<(), Patc
         | ManifestEntry::Add { file, final_hash } => {
             let target_path = target_dir.join(file);
 
-            let data = fs::read(&target_path).map_err(|e| PatchError::VerificationFailed {
+            let actual_hash = hash_file(&target_path, on_fraction).map_err(|e| PatchError::VerificationFailed {
                 file: file.clone(),
                 expected: final_hash.clone(),
                 actual: format!("failed to read file: {}", e),
             })?;
-
-            let actual_hash = hash_bytes(&data);
 
             if &actual_hash != final_hash {
                 return Err(PatchError::VerificationFailed {
@@ -53,6 +59,8 @@ pub fn verify_entry(entry: &ManifestEntry, target_dir: &Path) -> Result<(), Patc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::hash::hash_bytes;
+    use std::fs;
     use tempfile::tempdir;
 
     #[test]

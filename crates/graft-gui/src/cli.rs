@@ -96,6 +96,7 @@ pub fn run_headless(
         } => {
             println!("  [{}/{}] {}: {}", index + 1, total, format_action(action), file);
         }
+        ProgressEvent::BytesDone { .. } => {}
         ProgressEvent::Done { files_patched } => {
             println!("\n{} files processed.", files_patched);
         }
@@ -167,6 +168,7 @@ pub fn run_rollback(
             }
             println!("  [{}/{}] {}: {}", index + 1, total, format_action(action), file);
         }
+        RollbackEvent::Advanced { .. } => {}
         RollbackEvent::Done { files_restored } => {
             println!("\n{} files restored.", files_restored);
         }
