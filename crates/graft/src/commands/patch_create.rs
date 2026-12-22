@@ -5,6 +5,7 @@ use std::path::Path;
 use graft_core::patch::{ASSETS_DIR, DIFFS_DIR, DIFF_EXTENSION, FILES_DIR, ICON_FILENAME, MANIFEST_FILENAME};
 use graft_core::utils::diff::create_diff;
 use graft_core::utils::dir_scan::{categorize_files, FileChange};
+use graft_core::utils::file_ops::copy_creating_parents;
 use graft_core::utils::hash::hash_bytes;
 use graft_core::utils::manifest::{Manifest, ManifestEntry};
 
@@ -60,6 +61,9 @@ pub fn run(
 
                 // Write diff file
                 let diff_path = diffs_dir.join(format!("{}{}", file, DIFF_EXTENSION));
+                if let Some(parent) = diff_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
                 fs::write(&diff_path, &diff_data)?;
 
                 // Compute diff hash
@@ -76,7 +80,7 @@ pub fn run(
                 // Copy new file to files/
                 let src_path = new_dir.join(&file);
                 let dest_path = files_dir.join(&file);
-                fs::copy(&src_path, &dest_path)?;
+                copy_creating_parents(&src_path, &dest_path)?;
 
                 ManifestEntry::Add { file, final_hash }
             }

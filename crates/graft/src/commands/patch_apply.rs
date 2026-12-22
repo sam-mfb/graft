@@ -208,6 +208,60 @@ mod tests {
     }
 
     #[test]
+    fn apply_patches_and_adds_files_in_subdirectories() {
+        let orig_dir = tempdir().unwrap();
+        let new_dir = tempdir().unwrap();
+        let patch_dir = tempdir().unwrap();
+        let target_dir = tempdir().unwrap();
+
+        fs::create_dir_all(orig_dir.path().join("sub")).unwrap();
+        fs::create_dir_all(new_dir.path().join("sub").join("added")).unwrap();
+        fs::create_dir_all(target_dir.path().join("sub")).unwrap();
+        fs::write(orig_dir.path().join("sub").join("file.bin"), b"original").unwrap();
+        fs::write(new_dir.path().join("sub").join("file.bin"), b"modified").unwrap();
+        fs::write(new_dir.path().join("sub").join("added").join("new.bin"), b"new file").unwrap();
+        patch_create::run(orig_dir.path(), new_dir.path(), patch_dir.path(), 1, "TestPatcher", None, true).unwrap();
+
+        fs::write(target_dir.path().join("sub").join("file.bin"), b"original").unwrap();
+
+        run(target_dir.path(), patch_dir.path()).unwrap();
+
+        assert_eq!(fs::read(target_dir.path().join("sub").join("file.bin")).unwrap(), b"modified");
+        assert_eq!(fs::read(target_dir.path().join("sub").join("added").join("new.bin")).unwrap(), b"new file");
+    }
+
+    #[test]
+    fn rollback_restores_files_with_the_same_name_in_different_subdirectories() {
+        let orig_dir = tempdir().unwrap();
+        let new_dir = tempdir().unwrap();
+        let patch_dir = tempdir().unwrap();
+        let target_dir = tempdir().unwrap();
+
+        for dir in [orig_dir.path(), new_dir.path(), target_dir.path()] {
+            fs::create_dir_all(dir.join("one")).unwrap();
+            fs::create_dir_all(dir.join("two")).unwrap();
+        }
+        fs::write(orig_dir.path().join("one").join("icon.png"), b"original one").unwrap();
+        fs::write(new_dir.path().join("one").join("icon.png"), b"modified one").unwrap();
+        fs::write(orig_dir.path().join("two").join("icon.png"), b"original two").unwrap();
+        fs::write(new_dir.path().join("two").join("icon.png"), b"modified two").unwrap();
+        patch_create::run(orig_dir.path(), new_dir.path(), patch_dir.path(), 1, "TestPatcher", None, true).unwrap();
+
+        fs::write(target_dir.path().join("one").join("icon.png"), b"original one").unwrap();
+        fs::write(target_dir.path().join("two").join("icon.png"), b"original two").unwrap();
+
+        // Corrupt the second diff, so that applying fails after the first file was patched
+        let diff_two = patch_dir.path().join("diffs").join("two").join("icon.png.diff");
+        fs::write(diff_two, b"corrupted diff data").unwrap();
+
+        let result = run(target_dir.path(), patch_dir.path());
+
+        assert!(result.is_err());
+        assert_eq!(fs::read(target_dir.path().join("one").join("icon.png")).unwrap(), b"original one");
+        assert_eq!(fs::read(target_dir.path().join("two").join("icon.png")).unwrap(), b"original two");
+    }
+
+    #[test]
     fn backup_preserved_on_success() {
         let orig_dir = tempdir().unwrap();
         let new_dir = tempdir().unwrap();
